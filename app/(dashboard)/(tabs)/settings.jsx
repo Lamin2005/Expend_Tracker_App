@@ -25,8 +25,8 @@ import {
   Info,
   Smartphone,
 } from "lucide-react-native";
-import { SettingSection } from "../../components/SettingSection";
-import { SettingItem } from "../../components/SettingItem";
+import { SettingSection } from "../../../components/SettingSection";
+import { SettingItem } from "../../../components/SettingItem";
 
 const currencies = ["USD", "MMK", "THB"];
 
