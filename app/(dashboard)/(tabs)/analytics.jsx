@@ -1,99 +1,286 @@
-import { useMemo, useState } from "react";
-
+import { useCallback, useMemo, useState } from "react";
 import { View, Text, ScrollView, Pressable, StatusBar } from "react-native";
-
+import { useFocusEffect } from "expo-router";
+import { useSQLiteContext } from "expo-sqlite";
 import { BarChart, PieChart } from "react-native-gifted-charts";
-
 import {
   ArrowDownLeft,
   ArrowUpRight,
   TrendingUp,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
   ShoppingBag,
   Utensils,
   Car,
   Home,
+  Wallet,
 } from "lucide-react-native";
+import { getTransactions } from "../../../services/transactionService";
 
-const periods = ["Week", "Month", "Year"];
-
-const chartData = {
-  Week: [
-    { value: 350, label: "Mon", frontColor: "#818CF8" },
-    { value: 500, label: "Tue", frontColor: "#818CF8" },
-    { value: 280, label: "Wed", frontColor: "#818CF8" },
-    { value: 650, label: "Thu", frontColor: "#818CF8" },
-    { value: 420, label: "Fri", frontColor: "#818CF8" },
-    { value: 750, label: "Sat", frontColor: "#818CF8" },
-    { value: 380, label: "Sun", frontColor: "#818CF8" },
-  ],
-
-  Month: [
-    { value: 1800, label: "W1", frontColor: "#818CF8" },
-    { value: 2400, label: "W2", frontColor: "#818CF8" },
-    { value: 1500, label: "W3", frontColor: "#818CF8" },
-    { value: 2900, label: "W4", frontColor: "#818CF8" },
-  ],
-
-  Year: [
-    { value: 4500, label: "Jan", frontColor: "#818CF8" },
-    { value: 5200, label: "Feb", frontColor: "#818CF8" },
-    { value: 3800, label: "Mar", frontColor: "#818CF8" },
-    { value: 6200, label: "Apr", frontColor: "#818CF8" },
-    { value: 4800, label: "May", frontColor: "#818CF8" },
-    { value: 7000, label: "Jun", frontColor: "#818CF8" },
-  ],
+const categoryStyles = {
+  Shopping: { color: "#818CF8", icon: ShoppingBag },
+  "Food & Drinks": { color: "#F59E0B", icon: Utensils },
+  Transportation: { color: "#38BDF8", icon: Car },
+  Housing: { color: "#C084FC", icon: Home },
 };
 
-const categories = [
-  {
-    name: "Shopping",
-    amount: 850,
-    percentage: 35,
-    color: "#818CF8",
-    icon: ShoppingBag,
-  },
-  {
-    name: "Food & Drinks",
-    amount: 620,
-    percentage: 25,
-    color: "#F59E0B",
-    icon: Utensils,
-  },
-  {
-    name: "Transportation",
-    amount: 450,
-    percentage: 18,
-    color: "#38BDF8",
-    icon: Car,
-  },
-  {
-    name: "Housing",
-    amount: 510,
-    percentage: 22,
-    color: "#C084FC",
-    icon: Home,
-  },
+const categoryColors = [
+  "#818CF8",
+  "#F59E0B",
+  "#38BDF8",
+  "#C084FC",
+  "#22C55E",
+  "#F97316",
+  "#EC4899",
+  "#14B8A6",
 ];
 
+const createValidDate = (year, month, day) => {
+  const date = new Date(year, month - 1, day);
+  if (
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day
+  ) {
+    return null;
+  }
+  return date;
+};
+
+const parseTransactionDate = (value) => {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const dateValue = value.trim();
+  let match = dateValue.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:$|T|\s)/);
+  if (match) {
+    return createValidDate(Number(match[1]), Number(match[2]), Number(match[3]));
+  }
+
+  match = dateValue.match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/);
+  if (match) {
+    const monthIndex = [
+      "jan",
+      "feb",
+      "mar",
+      "apr",
+      "may",
+      "jun",
+      "jul",
+      "aug",
+      "sep",
+      "oct",
+      "nov",
+      "dec",
+    ].indexOf(match[1].slice(0, 3).toLowerCase());
+    if (monthIndex !== -1) {
+      return createValidDate(
+        Number(match[3]),
+        monthIndex + 1,
+        Number(match[2]),
+      );
+    }
+  }
+
+  match = dateValue.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (match) {
+    return createValidDate(Number(match[3]), Number(match[1]), Number(match[2]));
+  }
+
+  return null;
+};
+
+const addDays = (date, days) =>
+  new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+
+const isInRange = (date, range) =>
+  date && date >= range.start && date < range.end;
+
+const isSameDay = (first, second) =>
+  first.getFullYear() === second.getFullYear() &&
+  first.getMonth() === second.getMonth() &&
+  first.getDate() === second.getDate();
+
+const getDayRange = (date) => {
+  const start = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  return { start, end: addDays(start, 1) };
+};
+
+const createCalendarWeeks = (month) => {
+  const year = month.getFullYear();
+  const monthIndex = month.getMonth();
+  const firstDay = new Date(year, monthIndex, 1);
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const mondayOffset = (firstDay.getDay() + 6) % 7;
+  const cellCount = Math.ceil((mondayOffset + daysInMonth) / 7) * 7;
+  const dates = Array.from({ length: cellCount }, (_, index) => {
+    const day = index - mondayOffset + 1;
+    return day > 0 && day <= daysInMonth
+      ? new Date(year, monthIndex, day)
+      : null;
+  });
+
+  return Array.from({ length: cellCount / 7 }, (_, weekIndex) =>
+    dates.slice(weekIndex * 7, weekIndex * 7 + 7),
+  );
+};
+
 export default function AnalyticsScreen() {
-  const [activePeriod, setActivePeriod] = useState("Week");
+  const db = useSQLiteContext();
+  const [today] = useState(() => new Date());
+  const [selectedDate, setSelectedDate] = useState(() => new Date());
+  const [visibleMonth, setVisibleMonth] = useState(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
+  const [transactions, setTransactions] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
 
-  const currentChartData = useMemo(
-    () => chartData[activePeriod],
-    [activePeriod],
+  const calendarWeeks = useMemo(
+    () => createCalendarWeeks(visibleMonth),
+    [visibleMonth],
   );
 
-  const pieData = useMemo(
-    () =>
-      categories.map((item) => ({
-        value: item.amount,
-        color: item.color,
-        text: `${item.percentage}%`,
-      })),
-    [],
+  const loadTransactions = useCallback(async () => {
+    try {
+      setIsLoading(true);
+      setLoadError("");
+
+      const rows = await getTransactions(db);
+
+      console.log("Total:", rows.length);
+      console.log("Transactions:", rows);
+      console.log("First Date:", rows[0]?.date);
+
+      setTransactions(rows);
+    } catch (error) {
+      console.log("Database Error:", error);
+      setLoadError(
+        error instanceof Error ? error.message : "Please try again.",
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  }, [db]);
+
+  useFocusEffect(
+    useCallback(() => {
+      let isActive = true;
+      loadTransactions(() => isActive);
+
+      return () => {
+        isActive = false;
+      };
+    }, [loadTransactions]),
   );
 
-  const formatAmount = (amount) => `$${amount.toLocaleString("en-US")}`;
+  const analytics = useMemo(() => {
+    const datedTransactions = transactions.map((transaction) => ({
+      ...transaction,
+      type: String(transaction.type).toLowerCase(),
+      amount: Number(transaction.amount) || 0,
+      date: parseTransactionDate(transaction.date),
+    }));
+    const range = getDayRange(selectedDate);
+    const previousRange = { start: addDays(range.start, -1), end: range.start };
+    const currentTransactions = datedTransactions.filter((transaction) =>
+      isInRange(transaction.date, range),
+    );
+    const previousTransactions = datedTransactions.filter((transaction) =>
+      isInRange(transaction.date, previousRange),
+    );
+
+    const summarize = (items) =>
+      items.reduce(
+        (totals, transaction) => {
+          if (transaction.type === "income") {
+            totals.income += transaction.amount;
+          } else if (transaction.type === "expense") {
+            totals.expenses += transaction.amount;
+            totals.categories.set(
+              transaction.category,
+              (totals.categories.get(transaction.category) || 0) +
+                transaction.amount,
+            );
+          }
+          return totals;
+        },
+        { income: 0, expenses: 0, categories: new Map() },
+      );
+
+    const currentTotals = summarize(currentTransactions);
+    const previousTotals = summarize(previousTransactions);
+    const categoryEntries = Array.from(currentTotals.categories.entries())
+      .sort((first, second) => second[1] - first[1])
+      .map(([name, amount], index) => ({
+        name,
+        amount,
+        percentage:
+          currentTotals.expenses > 0
+            ? Math.round((amount / currentTotals.expenses) * 100)
+            : 0,
+        color:
+          categoryStyles[name]?.color ||
+          categoryColors[index % categoryColors.length],
+        icon: categoryStyles[name]?.icon || Wallet,
+      }));
+
+    return {
+      range,
+      income: currentTotals.income,
+      expenses: currentTotals.expenses,
+      savings: currentTotals.income - currentTotals.expenses,
+      savingsChange:
+        currentTotals.income -
+        currentTotals.expenses -
+        (previousTotals.income - previousTotals.expenses),
+      categories: categoryEntries,
+      chartData: [
+        {
+          value: currentTotals.income,
+          label: "Income",
+          frontColor: "#22C55E",
+        },
+        {
+          value: currentTotals.expenses,
+          label: "Expenses",
+          frontColor: "#818CF8",
+        },
+      ],
+    };
+  }, [selectedDate, transactions]);
+
+  const hasData = !isLoading && !loadError;
+  const formatAmount = (amount) =>
+    `${amount < 0 ? "-$" : "$"}${Math.abs(amount).toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+  const savingsChangeLabel =
+    analytics.savingsChange === 0
+      ? "No change from the previous day"
+      : `${analytics.savingsChange > 0 ? "Up" : "Down"} ${formatAmount(
+          Math.abs(analytics.savingsChange),
+        )} vs the previous day`;
+  const topCategory = analytics.categories[0];
+  const selectedDateLabel = selectedDate.toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+  const pieData = analytics.categories.map((item) => ({
+    value: item.amount,
+    color: item.color,
+    text: `${item.percentage}%`,
+  }));
+  const chartMaxValue = Math.max(
+    ...analytics.chartData.map((item) => item.value),
+    1,
+  ) * 1.5;
 
   return (
     <View className="flex-1 bg-[#0F172A]">
@@ -103,212 +290,343 @@ export default function AnalyticsScreen() {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: 110 }}
       >
-        {/* Header */}
         <View className="px-5 pt-16">
           <Text className="text-2xl font-bold text-white">Analytics</Text>
-
           <Text className="text-slate-400 text-sm mt-2">
             Track your financial activities
           </Text>
         </View>
 
-        {/* Period Filter */}
-        <View className="flex-row mx-5 mt-7 bg-[#1E293B] rounded-2xl p-1">
-          {periods.map((period) => {
-            const active = activePeriod === period;
+        <View className="mx-5 mt-7 p-4 bg-[#1E293B] rounded-2xl border border-slate-700/40">
+          <View className="flex-row items-center justify-between">
+            <View>
+              <Text className="text-white font-semibold">Choose a date</Text>
+              <Text className="text-slate-400 text-xs mt-1">
+                View analytics for one day
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => {
+                setSelectedDate(today);
+                setVisibleMonth(
+                  new Date(today.getFullYear(), today.getMonth(), 1),
+                );
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Show today's analytics"
+              className={`flex-row items-center rounded-xl px-3 py-2 ${
+                isSameDay(selectedDate, today)
+                  ? "bg-indigo-500"
+                  : "bg-slate-700"
+              }`}
+            >
+              <CalendarDays color="#FFFFFF" size={16} />
+              <Text className="text-white text-sm font-semibold ml-2">
+                Today
+              </Text>
+            </Pressable>
+          </View>
 
-            return (
-              <Pressable
-                key={period}
-                onPress={() => setActivePeriod(period)}
-                className={`flex-1 py-3 rounded-xl items-center ${
-                  active ? "bg-indigo-500" : ""
-                }`}
-              >
-                <Text
-                  className={`font-semibold text-sm ${
-                    active ? "text-white" : "text-slate-400"
-                  }`}
-                >
-                  {period}
-                </Text>
-              </Pressable>
-            );
-          })}
+          <View className="flex-row items-center justify-between mt-4">
+            <Pressable
+              onPress={() =>
+                setVisibleMonth(
+                  new Date(
+                    visibleMonth.getFullYear(),
+                    visibleMonth.getMonth() - 1,
+                    1,
+                  ),
+                )
+              }
+              accessibilityRole="button"
+              accessibilityLabel="Previous month"
+              className="w-10 h-10 items-center justify-center rounded-full bg-slate-800"
+            >
+              <ChevronLeft color="#CBD5E1" size={20} />
+            </Pressable>
+            <Text className="text-white text-base font-semibold">
+              {visibleMonth.toLocaleDateString("en-US", {
+                month: "long",
+                year: "numeric",
+              })}
+            </Text>
+            <Pressable
+              onPress={() =>
+                setVisibleMonth(
+                  new Date(
+                    visibleMonth.getFullYear(),
+                    visibleMonth.getMonth() + 1,
+                    1,
+                  ),
+                )
+              }
+              accessibilityRole="button"
+              accessibilityLabel="Next month"
+              className="w-10 h-10 items-center justify-center rounded-full bg-slate-800"
+            >
+              <ChevronRight color="#CBD5E1" size={20} />
+            </Pressable>
+          </View>
+
+          <View className="mt-3">
+            <View className="flex-row">
+              {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(
+                (weekday) => (
+                  <View key={weekday} className="flex-1 items-center py-2">
+                    <Text className="text-slate-500 text-xs">{weekday}</Text>
+                  </View>
+                ),
+              )}
+            </View>
+
+            {calendarWeeks.map((week, weekIndex) => (
+              <View key={`week-${weekIndex}`} className="flex-row">
+                {week.map((date, dayIndex) => {
+                  if (!date) {
+                    return (
+                      <View
+                        key={`empty-${weekIndex}-${dayIndex}`}
+                        className="flex-1"
+                        style={{ height: 40 }}
+                      />
+                    );
+                  }
+
+                  const selected = isSameDay(date, selectedDate);
+                  const isToday = isSameDay(date, today);
+
+                  return (
+                    <Pressable
+                      key={date.getDate()}
+                      onPress={() => setSelectedDate(date)}
+                      accessibilityRole="button"
+                      accessibilityLabel={date.toLocaleDateString("en-US", {
+                        weekday: "long",
+                        month: "long",
+                        day: "numeric",
+                        year: "numeric",
+                      })}
+                      accessibilityState={{ selected }}
+                      className={`flex-1 items-center justify-center rounded-full ${
+                        selected ? "bg-indigo-500" : ""
+                      }`}
+                      style={{ height: 40 }}
+                    >
+                      <Text
+                        className={`text-sm ${
+                          selected
+                            ? "text-white font-bold"
+                            : isToday
+                              ? "text-indigo-300 font-bold"
+                              : "text-slate-300"
+                        }`}
+                      >
+                        {date.getDate()}
+                      </Text>
+                      {isToday && !selected && (
+                        <View className="absolute bottom-1 w-1 h-1 rounded-full bg-indigo-400" />
+                      )}
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ))}
+          </View>
+          <Text className="text-slate-400 text-xs mt-3">
+            Showing data for {selectedDateLabel}
+          </Text>
         </View>
 
-        {/* Total Balance */}
+        {(isLoading || loadError) && (
+          <View className="mx-5 mt-4 p-4 bg-[#1E293B] rounded-2xl">
+            <Text className="text-slate-300 text-sm">
+              {isLoading
+                ? "Loading analytics..."
+                : `Could not load analytics: ${loadError}`}
+            </Text>
+            {loadError && (
+              <Pressable
+                onPress={() => loadTransactions()}
+                className="mt-3 self-start rounded-xl bg-indigo-500 px-4 py-2"
+              >
+                <Text className="text-white text-sm font-semibold">
+                  Try again
+                </Text>
+              </Pressable>
+            )}
+          </View>
+        )}
+
         <View className="mx-5 mt-6 p-5 bg-[#312E81] rounded-3xl border border-indigo-400/20">
-          <Text className="text-indigo-200 text-sm">Total Savings</Text>
-
-          <Text className="text-white text-3xl font-bold mt-3">$2,450.00</Text>
-
+          <Text className="text-indigo-200 text-sm">Net Savings</Text>
+          <Text className="text-white text-3xl font-bold mt-3">
+            {hasData ? formatAmount(analytics.savings) : "--"}
+          </Text>
           <View className="flex-row items-center mt-3">
             <TrendingUp color="#4ADE80" size={17} />
-
             <Text className="text-green-300 text-xs ml-2">
-              15.8% compared to last period
+              {hasData ? savingsChangeLabel : "Compared with the previous day"}
             </Text>
           </View>
         </View>
 
-        {/* Income / Expense */}
         <View className="flex-row mx-5 mt-5 gap-3">
           <View className="flex-1 bg-[#1E293B] p-4 rounded-2xl">
             <ArrowDownLeft color="#22C55E" size={22} />
-
             <Text className="text-slate-400 text-xs mt-3">Income</Text>
-
-            <Text className="text-white text-xl font-bold mt-1">$5,200</Text>
+            <Text className="text-white text-xl font-bold mt-1">
+              {hasData ? formatAmount(analytics.income) : "--"}
+            </Text>
           </View>
 
           <View className="flex-1 bg-[#1E293B] p-4 rounded-2xl">
             <ArrowUpRight color="#EF4444" size={22} />
-
             <Text className="text-slate-400 text-xs mt-3">Expenses</Text>
-
-            <Text className="text-white text-xl font-bold mt-1">$2,750</Text>
+            <Text className="text-white text-xl font-bold mt-1">
+              {hasData ? formatAmount(analytics.expenses) : "--"}
+            </Text>
           </View>
         </View>
 
-        {/* Spending Chart */}
         <View className="mx-5 mt-7 p-5 bg-[#1E293B] rounded-3xl border border-slate-700/40">
           <View className="flex-row justify-between items-center">
             <View>
               <Text className="text-white text-lg font-bold">
-                Spending Overview
+                Daily Cash Flow
               </Text>
-
               <Text className="text-slate-400 text-xs mt-1">
-                Expenses during this {activePeriod.toLowerCase()}
+                Income and expenses on {selectedDateLabel}
               </Text>
             </View>
+          </View>
 
-            <View className="flex-row items-center">
-              <View className="w-2 h-2 rounded-full bg-indigo-400" />
-              <Text className="text-slate-400 text-xs ml-2">Expenses</Text>
+          {hasData ? (
+            <View className="mt-7 ml-[-10px]">
+              <BarChart
+                data={analytics.chartData}
+                barWidth={24}
+                spacing={55}
+                maxValue={chartMaxValue}
+                roundedTop
+                hideRules={false}
+                rulesColor="#334155"
+                xAxisColor="#475569"
+                yAxisColor="transparent"
+                yAxisTextStyle={{ color: "#94A3B8", fontSize: 10 }}
+                xAxisLabelTextStyle={{ color: "#94A3B8", fontSize: 10 }}
+                noOfSections={4}
+                height={120}
+                width={270}
+                initialSpacing={10}
+                yAxisThickness={0}
+                xAxisThickness={1}
+                isAnimated
+              />
             </View>
-          </View>
-
-          <View className="mt-7 ml-[-10px]">
-            <BarChart
-              data={currentChartData}
-              barWidth={22}
-              spacing={activePeriod === "Month" ? 42 : 15}
-              roundedTop
-              hideRules={false}
-              rulesColor="#334155"
-              xAxisColor="#475569"
-              yAxisColor="transparent"
-              yAxisTextStyle={{
-                color: "#94A3B8",
-                fontSize: 10,
-              }}
-              xAxisLabelTextStyle={{
-                color: "#94A3B8",
-                fontSize: 10,
-              }}
-              noOfSections={4}
-              height={170}
-              width={270}
-              initialSpacing={10}
-              yAxisThickness={0}
-              xAxisThickness={1}
-              isAnimated
-            />
-          </View>
+          ) : (
+            <Text className="text-slate-400 text-sm mt-6">
+              {isLoading
+                ? "Loading spending data..."
+                : "Spending data unavailable."}
+            </Text>
+          )}
         </View>
 
-        {/* Category Breakdown */}
         <View className="mx-5 mt-7 p-5 bg-[#1E293B] rounded-3xl border border-slate-700/40">
           <Text className="text-white text-lg font-bold">
             Spending Categories
           </Text>
-
           <Text className="text-slate-400 text-xs mt-1">
             Breakdown of your expenses
           </Text>
 
-          <View className="items-center mt-6">
-            <PieChart
-              data={pieData}
-              donut
-              radius={100}
-              innerRadius={72}
-              innerCircleColor="#1E293B"
-              centerLabelComponent={() => (
-                <View className="items-center">
-                  <Text className="text-slate-400 text-xs">Total</Text>
+          {hasData && analytics.categories.length > 0 ? (
+            <>
+              <View className="items-center mt-6">
+                <PieChart
+                  data={pieData}
+                  donut
+                  radius={100}
+                  innerRadius={72}
+                  innerCircleColor="#1E293B"
+                  centerLabelComponent={() => (
+                    <View className="items-center">
+                      <Text className="text-slate-400 text-xs">Total</Text>
+                      <Text className="text-white text-xl font-bold mt-1">
+                        {formatAmount(analytics.expenses)}
+                      </Text>
+                    </View>
+                  )}
+                />
+              </View>
 
-                  <Text className="text-white text-xl font-bold mt-1">
-                    $2,430
-                  </Text>
-                </View>
-              )}
-            />
-          </View>
+              <View className="mt-7 gap-5">
+                {analytics.categories.map((item) => {
+                  const Icon = item.icon;
 
-          <View className="mt-7 gap-5">
-            {categories.map((item) => {
-              const Icon = item.icon;
+                  return (
+                    <View key={item.name}>
+                      <View className="flex-row items-center justify-between">
+                        <View className="flex-row items-center">
+                          <View
+                            style={{ backgroundColor: `${item.color}20` }}
+                            className="w-9 h-9 rounded-xl items-center justify-center"
+                          >
+                            <Icon color={item.color} size={18} />
+                          </View>
+                          <Text className="text-white text-sm font-medium ml-3">
+                            {item.name}
+                          </Text>
+                        </View>
 
-              return (
-                <View key={item.name}>
-                  <View className="flex-row items-center justify-between">
-                    <View className="flex-row items-center">
-                      <View
-                        style={{
-                          backgroundColor: `${item.color}20`,
-                        }}
-                        className="w-9 h-9 rounded-xl items-center justify-center"
-                      >
-                        <Icon color={item.color} size={18} />
+                        <View className="items-end">
+                          <Text className="text-white font-bold">
+                            {formatAmount(item.amount)}
+                          </Text>
+                          <Text className="text-slate-400 text-xs mt-1">
+                            {item.percentage}%
+                          </Text>
+                        </View>
                       </View>
 
-                      <Text className="text-white text-sm font-medium ml-3">
-                        {item.name}
-                      </Text>
+                      <View className="h-1.5 bg-slate-700 rounded-full mt-3 overflow-hidden">
+                        <View
+                          style={{
+                            width: `${item.percentage}%`,
+                            backgroundColor: item.color,
+                          }}
+                          className="h-full rounded-full"
+                        />
+                      </View>
                     </View>
-
-                    <View className="items-end">
-                      <Text className="text-white font-bold">
-                        {formatAmount(item.amount)}
-                      </Text>
-
-                      <Text className="text-slate-400 text-xs mt-1">
-                        {item.percentage}%
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View className="h-1.5 bg-slate-700 rounded-full mt-3 overflow-hidden">
-                    <View
-                      style={{
-                        width: `${item.percentage}%`,
-                        backgroundColor: item.color,
-                      }}
-                      className="h-full rounded-full"
-                    />
-                  </View>
-                </View>
-              );
-            })}
-          </View>
+                  );
+                })}
+              </View>
+            </>
+          ) : (
+            <Text className="text-slate-400 text-sm mt-6">
+              {hasData
+                ? "No expenses recorded on this day."
+                : isLoading
+                  ? "Loading category data..."
+                  : "Category data unavailable."}
+            </Text>
+          )}
         </View>
 
-        {/* Insight */}
         <View className="mx-5 mt-6 mb-4 p-5 bg-indigo-500/10 border border-indigo-400/20 rounded-2xl">
           <View className="flex-row items-center">
             <TrendingUp color="#818CF8" size={21} />
-
             <Text className="text-indigo-300 font-bold ml-2">
               Spending Insight
             </Text>
           </View>
-
           <Text className="text-slate-300 text-sm leading-6 mt-3">
-            Shopping is your highest spending category. Consider setting a
-            monthly shopping budget to manage your expenses better.
+            {hasData
+              ? topCategory
+                ? `${topCategory.name} is your highest spending category on ${selectedDateLabel}, at ${topCategory.percentage}% of your expenses.`
+                : `No expenses were recorded on this day. Add transactions to see your spending insights.`
+              : "Spending insights will appear when your transactions are available."}
           </Text>
         </View>
       </ScrollView>
