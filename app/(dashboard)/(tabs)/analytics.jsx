@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { View, Text, ScrollView, Pressable, StatusBar } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { useSQLiteContext } from "expo-sqlite";
-import { BarChart, PieChart } from "react-native-gifted-charts";
+import { PieChart } from "react-native-gifted-charts";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -144,25 +144,39 @@ export default function AnalyticsScreen() {
     [visibleMonth],
   );
 
-  const loadTransactions = useCallback(async () => {
+  const datedTransactions = useMemo(
+    () =>
+      transactions.map((transaction) => ({
+        ...transaction,
+        type: String(transaction.type).toLowerCase(),
+        amount: Number(transaction.amount) || 0,
+        date: parseTransactionDate(transaction.date),
+      })),
+    [transactions],
+  );
+
+  const loadTransactions = useCallback(async (isActive = () => true) => {
     try {
-      setIsLoading(true);
-      setLoadError("");
+      if (isActive()) {
+        setIsLoading(true);
+        setLoadError("");
+      }
 
       const rows = await getTransactions(db);
 
-      console.log("Total:", rows.length);
-      console.log("Transactions:", rows);
-      console.log("First Date:", rows[0]?.date);
-
-      setTransactions(rows);
+      if (isActive()) {
+        setTransactions(rows);
+      }
     } catch (error) {
-      console.log("Database Error:", error);
-      setLoadError(
-        error instanceof Error ? error.message : "Please try again.",
-      );
+      if (isActive()) {
+        setLoadError(
+          error instanceof Error ? error.message : "Please try again.",
+        );
+      }
     } finally {
-      setIsLoading(false);
+      if (isActive()) {
+        setIsLoading(false);
+      }
     }
   }, [db]);
 
@@ -178,41 +192,36 @@ export default function AnalyticsScreen() {
   );
 
   const analytics = useMemo(() => {
-    const datedTransactions = transactions.map((transaction) => ({
-      ...transaction,
-      type: String(transaction.type).toLowerCase(),
-      amount: Number(transaction.amount) || 0,
-      date: parseTransactionDate(transaction.date),
-    }));
     const range = getDayRange(selectedDate);
     const previousRange = { start: addDays(range.start, -1), end: range.start };
-    const currentTransactions = datedTransactions.filter((transaction) =>
-      isInRange(transaction.date, range),
-    );
-    const previousTransactions = datedTransactions.filter((transaction) =>
-      isInRange(transaction.date, previousRange),
-    );
+    const currentTotals = { income: 0, expenses: 0, categories: new Map() };
+    const previousTotals = { income: 0, expenses: 0 };
 
-    const summarize = (items) =>
-      items.reduce(
-        (totals, transaction) => {
-          if (transaction.type === "income") {
-            totals.income += transaction.amount;
-          } else if (transaction.type === "expense") {
-            totals.expenses += transaction.amount;
-            totals.categories.set(
-              transaction.category,
-              (totals.categories.get(transaction.category) || 0) +
-                transaction.amount,
-            );
-          }
-          return totals;
-        },
-        { income: 0, expenses: 0, categories: new Map() },
-      );
+    for (const transaction of datedTransactions) {
+      const totals = isInRange(transaction.date, range)
+        ? currentTotals
+        : isInRange(transaction.date, previousRange)
+          ? previousTotals
+          : null;
 
-    const currentTotals = summarize(currentTransactions);
-    const previousTotals = summarize(previousTransactions);
+      if (!totals) {
+        continue;
+      }
+
+      if (transaction.type === "income") {
+        totals.income += transaction.amount;
+      } else if (transaction.type === "expense") {
+        totals.expenses += transaction.amount;
+        if (totals === currentTotals) {
+          totals.categories.set(
+            transaction.category,
+            (totals.categories.get(transaction.category) || 0) +
+              transaction.amount,
+          );
+        }
+      }
+    }
+
     const categoryEntries = Array.from(currentTotals.categories.entries())
       .sort((first, second) => second[1] - first[1])
       .map(([name, amount], index) => ({
@@ -238,20 +247,8 @@ export default function AnalyticsScreen() {
         currentTotals.expenses -
         (previousTotals.income - previousTotals.expenses),
       categories: categoryEntries,
-      chartData: [
-        {
-          value: currentTotals.income,
-          label: "Income",
-          frontColor: "#22C55E",
-        },
-        {
-          value: currentTotals.expenses,
-          label: "Expenses",
-          frontColor: "#818CF8",
-        },
-      ],
     };
-  }, [selectedDate, transactions]);
+  }, [datedTransactions, selectedDate]);
 
   const hasData = !isLoading && !loadError;
   const formatAmount = (amount) =>
@@ -277,10 +274,11 @@ export default function AnalyticsScreen() {
     color: item.color,
     text: `${item.percentage}%`,
   }));
-  const chartMaxValue = Math.max(
-    ...analytics.chartData.map((item) => item.value),
-    1,
-  ) * 1.5;
+  const cashFlowMax = Math.max(analytics.income, analytics.expenses, 1);
+  const cashFlowItems = [
+    { label: "Income", amount: analytics.income, color: "#22C55E" },
+    { label: "Expenses", amount: analytics.expenses, color: "#818CF8" },
+  ];
 
   return (
     <View className="flex-1 bg-[#0F172A]">
@@ -501,27 +499,42 @@ export default function AnalyticsScreen() {
           </View>
 
           {hasData ? (
-            <View className="mt-7 ml-[-10px]">
-              <BarChart
-                data={analytics.chartData}
-                barWidth={24}
-                spacing={55}
-                maxValue={chartMaxValue}
-                roundedTop
-                hideRules={false}
-                rulesColor="#334155"
-                xAxisColor="#475569"
-                yAxisColor="transparent"
-                yAxisTextStyle={{ color: "#94A3B8", fontSize: 10 }}
-                xAxisLabelTextStyle={{ color: "#94A3B8", fontSize: 10 }}
-                noOfSections={4}
-                height={120}
-                width={270}
-                initialSpacing={10}
-                yAxisThickness={0}
-                xAxisThickness={1}
-                isAnimated
-              />
+            <View className="mt-6 gap-5">
+              {cashFlowItems.map((item) => {
+                const progress = Math.max(
+                  0,
+                  Math.min(100, (item.amount / cashFlowMax) * 100),
+                );
+
+                return (
+                  <View key={item.label}>
+                    <View className="flex-row items-center justify-between mb-2">
+                      <View className="flex-row items-center">
+                        <View
+                          className="w-2.5 h-2.5 rounded-full"
+                          style={{ backgroundColor: item.color }}
+                        />
+                        <Text className="text-slate-300 text-sm font-medium ml-2">
+                          {item.label}
+                        </Text>
+                      </View>
+                      <Text className="text-white text-sm font-semibold">
+                        {formatAmount(item.amount)}
+                      </Text>
+                    </View>
+
+                    <View className="h-2.5 bg-[#0F172A] rounded-full overflow-hidden">
+                      <View
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${progress}%`,
+                          backgroundColor: item.color,
+                        }}
+                      />
+                    </View>
+                  </View>
+                );
+              })}
             </View>
           ) : (
             <Text className="text-slate-400 text-sm mt-6">

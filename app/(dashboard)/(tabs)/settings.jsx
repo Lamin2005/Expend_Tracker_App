@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 
 import {
   View,
@@ -8,17 +8,18 @@ import {
   StatusBar,
   Switch,
   Alert,
+  Share,
 } from "react-native";
+import { useFocusEffect } from "expo-router";
+import { useSQLiteContext } from "expo-sqlite";
 
 import {
-  User,
   Wallet,
   Palette,
   Bell,
   ShieldCheck,
   Download,
   Trash2,
-  ChevronRight,
   Moon,
   Globe,
   CircleHelp,
@@ -27,15 +28,171 @@ import {
 } from "lucide-react-native";
 import { SettingSection } from "../../../components/SettingSection";
 import { SettingItem } from "../../../components/SettingItem";
+import {
+  clearAllTransactions,
+  getAppSettings,
+  getTransactionSummary,
+  getTransactionsForExport,
+  saveAppSetting,
+} from "../../../services/settingsService";
 
 const currencies = ["USD", "MMK", "THB"];
+const csvValue = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
 
-// Main Screen
 export default function SettingsScreen() {
+  const db = useSQLiteContext();
   const [currency, setCurrency] = useState("USD");
   const [notifications, setNotifications] = useState(true);
   const [darkMode, setDarkMode] = useState(true);
   const [budgetAlerts, setBudgetAlerts] = useState(true);
+  const [summary, setSummary] = useState({
+    transactionCount: 0,
+    totalIncome: 0,
+    totalExpenses: 0,
+  });
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [loadError, setLoadError] = useState("");
+
+  const loadSettings = useCallback(async (isActive = () => true) => {
+    if (isActive()) {
+      setIsLoading(true);
+      setLoadError("");
+    }
+
+    try {
+      const [savedSettings, transactionSummary] = await Promise.all([
+        getAppSettings(db),
+        getTransactionSummary(db),
+      ]);
+
+      if (!isActive()) {
+        return;
+      }
+
+      const values = Object.fromEntries(
+        savedSettings.map(({ key, value }) => [key, value]),
+      );
+      setCurrency(currencies.includes(values.currency) ? values.currency : "USD");
+      setNotifications(values.notifications !== "false");
+      setDarkMode(values.darkMode !== "false");
+      setBudgetAlerts(values.budgetAlerts !== "false");
+      setSummary({
+        transactionCount: Number(transactionSummary.transactionCount),
+        totalIncome: Number(transactionSummary.totalIncome),
+        totalExpenses: Number(transactionSummary.totalExpenses),
+      });
+    } catch (error) {
+      if (isActive()) {
+        setLoadError(
+          error instanceof Error ? error.message : "Please try again.",
+        );
+      }
+    } finally {
+      if (isActive()) {
+        setIsLoading(false);
+      }
+    }
+  }, [db]);
+
+  useFocusEffect(
+    useCallback(() => {
+      let isActive = true;
+      loadSettings(() => isActive);
+
+      return () => {
+        isActive = false;
+      };
+    }, [loadSettings]),
+  );
+
+  const savePreference = async (key, value, setValue) => {
+    setIsSaving(true);
+    try {
+      await saveAppSetting(db, key, value);
+      setValue(value);
+    } catch (error) {
+      Alert.alert(
+        "Could not save setting",
+        error instanceof Error ? error.message : "Please try again.",
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const formatCurrency = (amount) =>
+    `${currency} ${Number(amount).toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+
+  const handleExport = async () => {
+    try {
+      const transactions = await getTransactionsForExport(db);
+      if (transactions.length === 0) {
+        Alert.alert("Nothing to export", "No transactions are stored yet.");
+        return;
+      }
+
+      const columns = [
+        "id",
+        "type",
+        "amount",
+        "title",
+        "category",
+        "date",
+        "note",
+      ];
+      const csv = [
+        columns.map(csvValue).join(","),
+        ...transactions.map((transaction) =>
+          columns.map((column) => csvValue(transaction[column])).join(","),
+        ),
+      ].join("\n");
+
+      await Share.share(
+        { title: "Expense Tracker transactions.csv", message: csv },
+        { dialogTitle: "Export transactions" },
+      );
+    } catch (error) {
+      Alert.alert(
+        "Could not export transactions",
+        error instanceof Error ? error.message : "Please try again.",
+      );
+    }
+  };
+
+  const handleClearData = () => {
+    Alert.alert(
+      "Clear all transactions?",
+      `This permanently deletes ${summary.transactionCount} locally stored transactions.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              await clearAllTransactions(db);
+              const nextSummary = await getTransactionSummary(db);
+              setSummary({
+                transactionCount: Number(nextSummary.transactionCount),
+                totalIncome: Number(nextSummary.totalIncome),
+                totalExpenses: Number(nextSummary.totalExpenses),
+              });
+              Alert.alert("Data cleared", "All transactions were deleted.");
+            } catch (error) {
+              Alert.alert(
+                "Could not clear data",
+                error instanceof Error ? error.message : "Please try again.",
+              );
+            }
+          },
+        },
+      ],
+    );
+  };
 
   return (
     <View className="flex-1 bg-[#0F172A]">
@@ -54,22 +211,20 @@ export default function SettingsScreen() {
           </Text>
         </View>
 
-        {/* Profile */}
-        <Pressable className="mx-5 mt-7 p-5 bg-[#1E293B] rounded-3xl border border-slate-700/50 flex-row items-center">
-          <View className="w-14 h-14 rounded-full bg-indigo-500/20 items-center justify-center">
-            <User color="#A5B4FC" size={27} />
-          </View>
-
-          <View className="flex-1 ml-4">
-            <Text className="text-white text-lg font-bold">My Profile</Text>
-
-            <Text className="text-slate-400 text-xs mt-1">
-              Personal account settings
+        {loadError ? (
+          <View className="mx-5 mt-4 p-4 bg-[#1E293B] rounded-2xl">
+            <Text className="text-white font-semibold">
+              Could not load saved settings
             </Text>
+            <Text className="text-slate-400 text-sm mt-2">{loadError}</Text>
+            <Pressable
+              onPress={() => loadSettings()}
+              className="mt-3 self-start rounded-xl bg-indigo-500 px-4 py-2"
+            >
+              <Text className="text-white text-sm font-semibold">Try again</Text>
+            </Pressable>
           </View>
-
-          <ChevronRight color="#64748B" size={20} />
-        </Pressable>
+        ) : null}
 
         {/* General */}
         <SettingSection title="General">
@@ -83,7 +238,9 @@ export default function SettingsScreen() {
                 "Choose your preferred currency",
                 currencies.map((item) => ({
                   text: item,
-                  onPress: () => setCurrency(item),
+                  onPress: () => {
+                    void savePreference("currency", item, setCurrency);
+                  },
                 })),
               )
             }
@@ -108,7 +265,10 @@ export default function SettingsScreen() {
             right={
               <Switch
                 value={darkMode}
-                onValueChange={setDarkMode}
+                disabled={isLoading || isSaving}
+                onValueChange={(value) => {
+                  void savePreference("darkMode", value, setDarkMode);
+                }}
                 trackColor={{
                   false: "#475569",
                   true: "#6366F1",
@@ -137,7 +297,14 @@ export default function SettingsScreen() {
             right={
               <Switch
                 value={notifications}
-                onValueChange={setNotifications}
+                disabled={isLoading || isSaving}
+                onValueChange={(value) => {
+                  void savePreference(
+                    "notifications",
+                    value,
+                    setNotifications,
+                  );
+                }}
                 trackColor={{
                   false: "#475569",
                   true: "#6366F1",
@@ -156,7 +323,14 @@ export default function SettingsScreen() {
             right={
               <Switch
                 value={budgetAlerts}
-                onValueChange={setBudgetAlerts}
+                disabled={isLoading || isSaving}
+                onValueChange={(value) => {
+                  void savePreference(
+                    "budgetAlerts",
+                    value,
+                    setBudgetAlerts,
+                  );
+                }}
                 trackColor={{
                   false: "#475569",
                   true: "#6366F1",
@@ -172,8 +346,10 @@ export default function SettingsScreen() {
           <SettingItem
             icon={Download}
             title="Export Data"
-            subtitle="Export transaction history"
-            onPress={() => Alert.alert("Export", "Coming soon.")}
+            subtitle="Share transaction history as CSV"
+            onPress={() => {
+              void handleExport();
+            }}
           />
 
           <View className="h-px bg-slate-700/60" />
@@ -181,8 +357,19 @@ export default function SettingsScreen() {
           <SettingItem
             icon={Smartphone}
             title="Storage"
-            subtitle="Manage local data"
-            onPress={() => Alert.alert("Storage", "Coming soon.")}
+            subtitle={
+              isLoading
+                ? "Loading local data..."
+                : `${summary.transactionCount} transactions stored locally`
+            }
+            onPress={() =>
+              Alert.alert(
+                "Local transaction data",
+                `Transactions: ${summary.transactionCount}\nIncome: ${formatCurrency(
+                  summary.totalIncome,
+                )}\nExpenses: ${formatCurrency(summary.totalExpenses)}`,
+              )
+            }
           />
 
           <View className="h-px bg-slate-700/60" />
@@ -192,12 +379,7 @@ export default function SettingsScreen() {
             title="Clear All Data"
             subtitle="Delete locally stored transactions"
             color="#EF4444"
-            onPress={() =>
-              Alert.alert(
-                "Clear All Data",
-                "SQLite integration is required first.",
-              )
-            }
+            onPress={handleClearData}
           />
         </SettingSection>
 

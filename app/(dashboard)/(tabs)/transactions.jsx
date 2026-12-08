@@ -55,6 +55,7 @@ export default function TransactionsScreen() {
   const [activeFilter, setActiveFilter] = useState("All");
   const [search, setSearch] = useState("");
   const [selectedTransaction, setSelectedTransaction] = useState(null);
+  const normalizedSearch = search.toLowerCase();
 
   useFocusEffect(
     useCallback(() => {
@@ -94,20 +95,29 @@ export default function TransactionsScreen() {
         activeFilter === "All" || item.type === activeFilter.toLowerCase();
 
       const matchesSearch =
-        item.title.toLowerCase().includes(search.toLowerCase()) ||
-        item.category.toLowerCase().includes(search.toLowerCase());
+        item.title.toLowerCase().includes(normalizedSearch) ||
+        item.category.toLowerCase().includes(normalizedSearch);
 
       return matchesFilter && matchesSearch;
     });
-  }, [activeFilter, search, transactions]);
+  }, [activeFilter, normalizedSearch, transactions]);
 
-  const totalIncome = transactions
-    .filter((item) => item.type.toLowerCase() === "income")
-    .reduce((sum, item) => sum + item.amount, 0);
-
-  const totalExpense = transactions
-    .filter((item) => item.type.toLowerCase() === "expense")
-    .reduce((sum, item) => sum + item.amount, 0);
+  const { totalIncome, totalExpense } = useMemo(
+    () =>
+      transactions.reduce(
+        (totals, item) => {
+          const type = item.type.toLowerCase();
+          if (type === "income") {
+            totals.totalIncome += item.amount;
+          } else if (type === "expense") {
+            totals.totalExpense += item.amount;
+          }
+          return totals;
+        },
+        { totalIncome: 0, totalExpense: 0 },
+      ),
+    [transactions],
+  );
 
   const formatAmount = (amount) =>
     `$${amount.toLocaleString("en-US", {
